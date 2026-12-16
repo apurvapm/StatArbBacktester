@@ -19,5 +19,5 @@ def daily_borrow_cost(shares, price):
     if(shares >=0):
         return 0.0
 
-    return abs(shares)*price*BORROW_RATE_ANNUAL/365
+    return abs(shares)*price*BORROW_RATE_ANNUAL/252
 

@@ -1,6 +1,6 @@
 import pandas as pd
-
-from config import STOP_LOSS_Z, OUT_OF_SAMPLE_START
+import config
+from config import  OUT_OF_SAMPLE_START
 from costs import apply_slippage, transaction_cost, daily_borrow_cost
 
 class ExecutionEngine: 
@@ -30,6 +30,7 @@ class ExecutionEngine:
 
         pending_action = None
         open_trade = None
+        trading_started = False
 
         equity_records = []
         trade_log = []
@@ -37,6 +38,26 @@ class ExecutionEngine:
         total_transaction_cost =0.0
         total_slippage_cost = 0.0
         total_borrow_cost = 0.0
+
+        def close_position(date, price_a, price_b, z, exit_reason):
+            """Flatten both legs at today's price (with slippage + fees) and log the round trip."""
+            nonlocal cash, shares_a, shares_b, open_trade, total_transaction_cost, total_slippage_cost
+            shares_a, cash_delta_a, tc_a, slip_a = self._trade_leg(shares_a, 0.0, price_a)
+            shares_b, cash_delta_b, tc_b, slip_b = self._trade_leg(shares_b, 0.0, price_b)
+
+            cash += cash_delta_a + cash_delta_b
+            total_transaction_cost += tc_a + tc_b
+            total_slippage_cost += slip_a + slip_b
+            trade_log.append({
+                "entry_date" : open_trade["entry_date"],
+                "exit_date" : date,
+                "side" : open_trade["side"],
+                "entry_z": open_trade["entry_z"],
+                "exit_z" : z,
+                "exit_reason" : exit_reason,
+                "pnl" : cash - open_trade["cash_before_entry"]
+            })
+            open_trade = None
 
         for i in range(len(dates)):
 
@@ -46,6 +67,9 @@ class ExecutionEngine:
 
             trading_active = date >= out_of_sample_start
 
+            if trading_active and not trading_started:
+                strategy.reset_position()
+                trading_started = True
             if trading_active:
                 #1. acrrue overnight borrow on the position held coming into today
 
@@ -57,7 +81,7 @@ class ExecutionEngine:
 
                 #2. execute yesterday's queued decision at today's price
                 if pending_action is not None :
-                    action, z_at_signal = pending_action
+                    action, z_at_signal, reason_at_signal = pending_action
 
                     if action in ("enter_long", "enter_short"):
                         cash_before_entry = cash
@@ -90,27 +114,14 @@ class ExecutionEngine:
                         }
 
                     elif action == "exit":
-                        if abs(z_at_signal) >= STOP_LOSS_Z:
+                        # trust the strategy's own reason (e.g. time_stop); fall back to z only if it gave none
+                        if reason_at_signal is not None:
+                            exit_reason = reason_at_signal
+                        elif abs(z_at_signal) >= config.STOP_LOSS_Z:
                             exit_reason = "stop_loss"
                         else : exit_reason = "mean_reversion"
 
-                        shares_a, cash_delta_a, tc_a, slip_a = self._trade_leg(shares_a, 0.0, price_a)
-                        shares_b, cash_delta_b,tc_b, slip_b = self._trade_leg(shares_b, 0.0, price_b)
-
-                        cash+= cash_delta_a+ cash_delta_b
-                        total_transaction_cost += tc_a+ tc_b
-                        total_slippage_cost += slip_a + slip_b
-                        trade_log.append({
-                            "entry_date" : open_trade["entry_date"],
-                            "exit_date" : date,
-                            "side" : open_trade["side"],
-                            "entry_z": open_trade["entry_z"],
-                            "exit_z" : z_at_signal,
-                            "exit_reason" : exit_reason,
-                            "pnl" : cash - open_trade["cash_before_entry"]
-                        })
-
-                        open_trade = None
+                        close_position(date, price_a, price_b, z_at_signal, exit_reason)
 
                     pending_action = None
             #3 .Generate today's signal (always advance strategy's internal state)
@@ -128,11 +139,18 @@ class ExecutionEngine:
                 new_position = signal["position"]
                 if new_position != current_engine_position:
                     if current_engine_position == "flat" and new_position =="long":
-                        pending_action = ("enter_long", signal["zscore"])
+                        pending_action = ("enter_long", signal["zscore"], None)
                     elif current_engine_position=="flat" and new_position == "short":
-                        pending_action = ("enter_short", signal["zscore"])
+                        pending_action = ("enter_short", signal["zscore"], None)
                     elif current_engine_position != "flat" and new_position=="flat":
-                        pending_action = ("exit", signal["zscore"])
+                        pending_action = ("exit", signal["zscore"], signal.get("exit_reason"))
+
+                # 4b. last bar: close anything still open at today's price (with costs) so the
+                # trade log reconciles with the equity curve
+                if i == len(dates) - 1 and open_trade is not None:
+                    close_position(date, price_a, price_b, signal["zscore"], "end_of_data")
+                    pending_action = None
+
                 # 5. mark to market
                 portfolio_value = cash + shares_a*price_a + shares_b*price_b
 

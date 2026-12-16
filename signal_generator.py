@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
-from config import ROLLING_WINDOW, ENTRY_Z, EXIT_Z, STOP_LOSS_Z
+import config
+from config import ROLLING_WINDOW, ENTRY_Z, EXIT_Z
 from data_loader import load_pair_data
 from pair_selection import compute_hedge_ratio, compute_spread, split_in_out_sample
 
@@ -18,23 +19,24 @@ def generate_position(z: float, cur_position : str)->str:
     """
 
     if cur_position == "short":
-        if z>= STOP_LOSS_Z:
+        if z>= config.STOP_LOSS_Z:
             return "flat"
         if z<= EXIT_Z:
             return "flat"
         return "short"
     
     if cur_position =="long":
-        if z <= -STOP_LOSS_Z:
+        if z <= -config.STOP_LOSS_Z:
             return "flat"
         if z>= -EXIT_Z:
             return "flat"
         return "long"
 
-    #flat 
-    if z>=ENTRY_Z:
+    #flat: enter only inside the band ENTRY_Z <= |z| < STOP_LOSS_Z.
+    # At or past the stop, a new trade would be stopped out on its first day.
+    if ENTRY_Z <= z < config.STOP_LOSS_Z:
         return "short"
-    if z<= -ENTRY_Z:
+    if -config.STOP_LOSS_Z < z <= -ENTRY_Z:
         return "long"
     return "flat"
 

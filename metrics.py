@@ -1,6 +1,20 @@
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from config import VALIDATION_END, TEST_START
+
+def split_validation_test(equity_curve, trade_log):
+        validation_end = pd.Timestamp(VALIDATION_END)
+        test_start = pd.Timestamp(TEST_START)
+
+        validation_equity = equity_curve[equity_curve.index <= validation_end]
+        test_equity = equity_curve[equity_curve.index >= test_start]
+
+        validation_trades = trade_log[
+            (trade_log["entry_date"]<= validation_end) & (trade_log["exit_date"]<= validation_end)
+        ]
+        test_trades = trade_log[(trade_log["entry_date"]>=test_start)& (trade_log["exit_date"]>=test_start)]
+        return (validation_equity, validation_trades), (test_equity , test_trades)
 
 class PerformanceVisualizer:
     def __init__(self, equity_curve, trade_log, signal_history=None, static_beta=None):
@@ -131,6 +145,8 @@ class PerformanceVisualizer:
         plt.xlabel("Date")
         plt.ylabel("Spread")
         plt.show()
+
+    
 
             
 

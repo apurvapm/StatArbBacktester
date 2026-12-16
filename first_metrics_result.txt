@@ -1,0 +1,62 @@
+ [Strategy.fit] ADF p-value=0.0013, half-life  = 25.27 days
+  Start: 100000.00, End: 70606.71
+  Net PnL: -29393.29
+  Costs : transaction :  12450.77, slippage: 7470.46, borrow: 3378.34
+  Total costs : 23299.58
+  GrossPnl (before costs) : -6093.71
+  Number of trades: 74
+  exit_reason
+  mean_reversion    57
+  stop_loss         17
+  Name: count, dtype: int64
+    entry_date  exit_date   side  ...    exit_z     exit_reason          pnl
+  0 2022-01-05 2022-01-19   long  ... -0.481652  mean_reversion   425.653563
+  1 2022-02-08 2022-02-24  short  ... -0.055385  mean_reversion  2929.639515
+  2 2022-03-16 2022-03-21  short  ...  3.740432       stop_loss -2623.293777
+  3 2022-03-22 2022-04-07  short  ...  0.010388  mean_reversion   795.015937
+  4 2022-04-13 2022-04-14   long  ... -4.018859       stop_loss -1249.446656
+
+  [5 rows x 7 columns]
+  Sharpe ratio:        -1.042
+  Sortino ratio:       -0.942
+  Max drawdown:        -33.34%
+  Max DD duration:     1076 trading days
+  Win rate:            43.24%
+  Profit factor:       0.390
+
+  Breakdown by exit reason:
+     exit_reason  count  win_rate      avg_pnl      totl_pnl
+  mean_reversion     57  0.526316  -137.866200  -7858.373414
+       stop_loss     17  0.117647 -1266.759615 -21534.913454
+  the plots are :Equity Curve:  [Image #7],
+  Drawdown : [Image #8]
+  Spread and Signals : [Image #10]
+  Rolling beta : [Image #11]
+//attach the images
+
+This is a rich, internally-consistent result — first, a quick correctness check: the trade log's total P&L (-7858.37 + -21534.91 = -29393.28) matches Net P&L (-29393.29) almost exactly. That's reassuring — it confirms the cash accounting (including borrow accrual folded into each trade's realized P&L) isn't leaking anywhere; what we're looking at is a genuine signal/model finding, not a bookkeeping bug.
+
+The headline finding: stop-losses are the dominant loss driver
+
+┌────────────────┬──────────┬──────────┬────────────┬───────────┐
+│   Exit type    │  Count   │ Win rate │  Avg P&L   │ Total P&L │
+├────────────────┼──────────┼──────────┼────────────┼───────────┤
+│ mean_reversion │ 57 (77%) │ 52.6%    │ -$137.87   │ -$7,858   │
+├────────────────┼──────────┼──────────┼────────────┼───────────┤
+│ stop_loss      │ 17 (23%) │ 11.8%    │ -$1,266.76 │ -$21,535  │
+└────────────────┴──────────┴──────────┴────────────┴───────────┘
+
+Stop-loss trades are less than a quarter of all trades but account for 73% of total losses, with an average loss roughly 9x worse than a normal exit. Mean-reversion exits are close to breakeven (slightly negative, but with a >50% win rate) — the strategy's core signal isn't badly broken, but the stop-loss mechanism is actively hemorrhaging capital rather than protecting it. That directly answers the question the plan originally flagged this metric to answer.
+
+Why: the spread isn't stationary out-of-sample — it's trending
+
+Look at the plot_spread_and_signals chart: the spread climbs from roughly $10 in 2022 to over $40 by mid-2026 — a 4x rise, not oscillation around a fixed level. That's the real story. A 20-day rolling z-score can absorb some drift, but during a sustained multi-year trend, the rolling mean structurally lags the level — so the spread looks like it's making an "extreme" excursion (triggering entry, then blowing through the stop) when it's actually just riding a trend that the window hasn't caught up to yet. This also explains the drawdown duration: 1076 of ~1150 trading days underwater (93%+ of the entire backtest) — that's the signature of a slow structural drift working against the strategy the whole time, not periodic bad luck.
+
+There's a specific, testable hypothesis for why the spread drifts: back in Phase 2, we deliberately dropped alpha (the OLS intercept) from the spread formula, reasoning it was "just a constant that washes out in the z-score." That's only true if the true relationship's intercept genuinely is constant. The Kalman beta_t plot shows real but modest drift (0.53-0.59, ~10% range) — nowhere near enough alone to explain the spread nearly quadrupling. That points toward the intercept itself having drifted out-of-sample (plausible for V/MA given differing buyback paces, growth rates, re-ratings since 2022) — something our model structurally can't see, since we never track it.
+
+Worth investigating next
+
+1. Re-run Phase 2's ADF test on the out-of-sample spread alone (2022-2026) — does the relationship that was strongly cointegrated in-sample (p=0.0013) still hold, or has it broken down?
+2. Try tracking a time-varying intercept — this is exactly the 2D Kalman state ([beta_t, alpha_t]) we deliberately simplified away in Phase 3B. If the intercept is genuinely drifting, this could directly fix the stop-loss problem by keeping the spread's baseline current.
+3. Sanity-check STOP_LOSS_Z — 3.5 may simply be too tight for this pair's actual volatility regime, causing premature stop-outs during trending stretches.
+
